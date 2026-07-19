@@ -5,8 +5,6 @@
 批量注册 Grok 账号，注册成功后自动把 OAuth 凭证写入 [CLIProxyAPI (CPA)](https://github.com/router-for-me/CLIProxyAPI)：支持本地 auth 目录热加载，也支持 Management API 远程上传。
 
 <p>
-  <a href="https://github.com/Git-creat7/grokRegister-cpa/stargazers"><img src="https://img.shields.io/github/stars/Git-creat7/grokRegister-cpa?style=flat&logo=github" alt="GitHub stars"></a>
-  <a href="https://github.com/Git-creat7/grokRegister-cpa/network/members"><img src="https://img.shields.io/github/forks/Git-creat7/grokRegister-cpa?style=flat&logo=github" alt="GitHub forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Python-3.9%2B-3776AB.svg" alt="Python 3.9+">
   <img src="https://img.shields.io/badge/Interface-GUI%20%2B%20CLI-success.svg" alt="GUI + CLI">
@@ -23,8 +21,8 @@
 
 ```text
 打开注册页 → 创建临时邮箱 → 收验证码 → 填资料 / 过人机验证
-   → 拿到 SSO cookie → 授权码流程换 OAuth token（带 referrer=grok-build）
-   → 本地写入 cpa_auth_dir  和/或  POST 远程 CPA Management API
+   → 拿到 SSO cookie → auth-code + PKCE 换 grok-build OAuth token
+   → grok-4.5 最小请求测活 → 仅有效凭据写入本地/远程 CPA
    → CPA 热加载，立即可用
 ```
 
@@ -33,7 +31,7 @@
 - 注册成功后自动入库 CPA（本地目录 / 远程 Management API，可同时开）
 - GUI + CLI 两种运行方式（CLI 仍会打开浏览器完成注册页）
 - Chromium/Chrome 自动处理 Turnstile
-- DuckMail / YYDS / Cloudflare / MailNest（Outlook）/ CloudMail 临时邮箱
+- DuckMail / YYDS / Cloudflare / FreeMail 临时邮箱
 - 注册后可选开启 NSFW
 - 页面卡住重试、验证码失败换邮箱、浏览器重启与内存清理
 - CLI：一次 `Ctrl+C` 安全停止，清理阶段不刷 traceback；再按一次强制中断
@@ -42,8 +40,8 @@
 
 - Python 3.9+
 - Google Chrome 或 Chromium
-- 可用的 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
-- 能访问注册页、临时邮箱 API、`auth.x.ai` 的网络（授权码流程换 token 需要）
+- 可用的 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)，建议 `v7.2.67+`（旧版可能缺少 `grok-4.5` / Build 路由）
+- 能访问注册页、临时邮箱 API、`accounts.x.ai`、`auth.x.ai` 的网络（auth-code OAuth 需要）
 
 ## 安装
 
@@ -56,56 +54,75 @@ cp config.example.json config.json
 
 编辑 `config.json` 后运行。
 
-### Windows 一键启动
-
-1. 按 [DEPLOYMENT.md](DEPLOYMENT.md) 用 Python 3.13 创建 `.venv` 并安装依赖
-2. 双击 `start-gui.cmd` 开图形界面，或 `start-cli.cmd` 开命令行（输入 `start` 开始）
-
 ## 配置
 
 | 配置项 | 说明 |
 | --- | --- |
-| `cpa_auto_add` | 是否注册后 SSO→CPA auth（关则只保存 SSO） |
-| `register_workers` | 并发浏览器数，默认 1，最大 8 |
-| `log_level` | `info`（默认，隐藏 `[Debug]`）/ `debug`（全量日志） |
-
-### 并发 / 连通性
-
-**并发 `register_workers`**
-- 每个 worker 独立 Chrome 用户目录，降低资料目录冲突
-- 实际并发不超过注册数量；worker 启动错开约 2 秒
-- 浏览器连续启动失败时日志会提示降低并发
-
-**连通性检查**
-- GUI「连通性检查」或开始注册前自动跑
-- 检查项：代理 TCP/出站、邮箱 API、CPA 本地目录/远程 Management API
-- 失败默认只警告，不强制拦截开跑
-
-**NSFW**
-- 自动开启失败**不阻塞**账号保存与 CPA 入库
-- 可网页手动开启；批量时可关掉「注册后开启 NSFW」提速
+| `cpa_auto_add` | 是否开启 CPA 自动入库 |
+| `cpa_probe_before_add` | 入库前发最小 `grok-4.5` 请求测活；默认 `true` |
+| `cpa_probe_attempts` | 测活重试次数；默认 `3`，避免上游偶发策略误判 |
+| `cpa_require_live` | `true` 时只有实测推理 2xx、响应含模型正文且成功写入 CPA 才计入目标数量 |
 | `cpa_auth_dir` | 本地 CPA auth 目录；写入 `xai-<email>.json`，可留空 |
 | `cpa_remote_url` | 远程 CPA 地址，如 `http://你的CPA地址:8317` |
 | `cpa_management_key` | 远程 CPA 管理密钥（`remote-management.secret-key` 明文） |
-| `email_provider` | `duckmail` / `yyds` / `cloudflare` / `mailnest` / `cloudmail` |
-| `duckmail_api_base` | DuckMail/Mail.tm API 根地址，默认 `https://api.duckmail.sbs`；Mail.tm 填 `https://api.mail.tm` |
-| `duckmail_api_key` | DuckMail API Key（`dk_...`）；Mail.tm 公共接口可不填 |
-| `mailnest_api_key` | MailNest（迈巢 Outlook）API Key |
-| `mailnest_project_code` | MailNest 项目代码，默认 `x-ai001` |
-| `yyds_default_domain` | YYDS 固定收信域名；留空则自动选择已验证域名 |
-| `cloudmail_url` | CloudMail 站点根地址，不要附加 `/api` |
-| `cloudmail_admin_email` | CloudMail 管理员邮箱；也可用环境变量 `CLOUDMAIL_ADMIN_EMAIL` |
-| `cloudmail_password` | CloudMail 管理员密码；也可用环境变量 `CLOUDMAIL_PASSWORD` |
+| `email_provider` | `duckmail` / `yyds` / `cloudflare` / `freemail` |
+| `duckmail_domain` | 可选；指定 DuckMail 返回的可用域名 |
+| `yyds_api_key` | YYDS API Key；也可在独立 CLI 中用 `YYDS_API_KEY` 环境变量 |
+| `yyds_jwt` | 可选；YYDS JWT，优先于 API Key |
+| `yyds_domain` | 可选；逗号分隔的 YYDS 候选域名，注册被拒时按顺序轮换 |
 | `register_count` | 目标注册数量 |
-| `proxy` | 代理；换 token 的 OAuth 请求也走此代理 |
+| `proxy` | 代理；auth-code OAuth 换 token 也走此代理 |
 | `enable_nsfw` | 注册后是否尝试开启 NSFW |
 | `cloudflare_api_base` | Cloudflare 临时邮箱 API 根地址 |
 | `cloudflare_api_key` | 默认匿名模式留空；admin 模式填 `ADMIN_PASSWORD` |
 | `cloudflare_auth_mode` | `none` / `bearer` / `x-api-key` / `x-admin-auth` / `query-key` |
 | `cloudflare_custom_auth` | Worker 全局密码（`PASSWORDS`），注入 `x-custom-auth` |
 | `cloudflare_path_*` | domains / accounts / token / messages 路径 |
-| `cloudflare_random_subdomain` | 是否创建 `user@随机子域.主域`（需 Worker `RANDOM_SUBDOMAIN_DOMAINS` 包含该主域） |
-| `defaultDomains` | Cloudflare / CloudMail 默认收信域名，多个用逗号分隔 |
+| `defaultDomains` | Cloudflare 默认收信域名 |
+
+### 邮箱域名与推理准入
+
+邮箱能收到验证码、注册成功、`/v1/models` 能列出模型，都不能证明账号可调用 Build 推理。程序以真实 `grok-4.5` 请求为最终判据。
+
+xAI 可能在注册阶段直接返回 `Email provider not permitted`（实测 `@duck.com` 为 `disposable-email`），也可能允许注册但在推理阶段返回 `403 permission-denied`。配置多个 `yyds_domain` 只能用于轮换验证，不能绕过上游账号准入。
+
+### YYDS 独立模块与 CLI
+
+`yyds_mail.py` 不依赖 Grok 注册流程，可在其他项目中直接导入，也可单独运行。在本仓库中会自动读取被 Git 忽略的 `config.json`；`YYDS_API_KEY`、`YYDS_JWT`、`YYDS_PROXY` 环境变量可覆盖本地配置。
+
+```bash
+# 本仓库已有 config.json 时可直接运行
+python yyds_mail.py domains
+python yyds_mail.py create --domain example.com
+
+# create 输出中的 token 是邮箱凭据；建议通过环境变量传给后续命令
+export YYDS_MAILBOX_TOKEN='create 返回的 token'
+python yyds_mail.py messages --address box@example.com
+python yyds_mail.py wait-code --address box@example.com --timeout 180
+# 特殊验证码格式：返回正则的第一个捕获组
+python yyds_mail.py wait-code --address box@example.com --pattern 'OTP[: ]+([0-9]{8})'
+
+# 在其他目录或机器上也可显式提供
+export YYDS_API_KEY='你的 API Key'
+export YYDS_PROXY='http://127.0.0.1:7890' # 可选
+```
+
+Python 调用：
+
+```python
+from yyds_mail import YydsClient
+
+with YydsClient(api_key="...", proxy="http://127.0.0.1:7890") as client:
+    domain = client.pick_domain()
+    mailbox = client.create_mailbox(domain=domain)
+    code = client.wait_for_code(
+        mailbox.address,
+        mailbox_token=mailbox.token,
+        timeout=180,
+    )
+```
+
+核心接口包括 `list_domains()`、`pick_domain()`、`create_mailbox()`、`list_messages()`、`get_message()`、`wait_for_message()` 和 `wait_for_code()`。目标网站若使用特殊验证码格式，可向 `wait_for_code(extractor=...)` 注入自定义提取器。
 
 ### Cloudflare 邮箱（默认匿名）
 
@@ -150,69 +167,43 @@ Worker 若配置了全局 `PASSWORDS`，再加：
 { "cloudflare_custom_auth": "你的全局访问密码" }
 ```
 
-### MailNest（Outlook 临时邮箱）
-
-[迈巢 MailNest](https://mailnest.top/) 采用项目制。配置 API Key 与项目代码（默认 `x-ai001`）：
-
-```json
-{
-  "email_provider": "mailnest",
-  "mailnest_api_key": "你的 API Key",
-  "mailnest_project_code": "x-ai001"
-}
-```
-
-- API Key：https://mailnest.top/account  
-- 项目代码：https://mailnest.top/buy-email（默认可直接用 `x-ai001`）
-
-### YYDS 邮箱固定域名
-
-默认自动选择已验证域名。若要固定收信域名：
-
-```json
-{
-  "email_provider": "yyds",
-  "yyds_default_domain": "你的收信域名.com"
-}
-```
-
-GUI「YYDS 收信域名」可填；留空则自动选择。
-
-### CloudMail 邮箱
-
-支持自建 [maillab/cloud-mail](https://github.com/maillab/cloud-mail)。程序用管理员接口创建随机地址，公开接口收信，结束后删除地址：
-
-```json
-{
-  "email_provider": "cloudmail",
-  "cloudmail_url": "https://mail.example.com",
-  "cloudmail_admin_email": "admin@example.com",
-  "cloudmail_password": "你的管理员密码",
-  "defaultDomains": "example.com"
-}
-```
-
-`cloudmail_url` 填站点根地址，不要附加 `/api`。也可用环境变量 `CLOUDMAIL_URL` / `CLOUDMAIL_ADMIN_EMAIL` / `CLOUDMAIL_PASSWORD`（优先于 config）。
-
 ## CPA 自动入库
 
 SSO 不是 CPA 凭据。程序会：
 
-1. 用 SSO 走授权码流程（`referrer=grok-build`）向 `auth.x.ai` 换 `access_token` / `refresh_token`
-2. 组装 `type=xai` 扁平 auth（`cli-chat-proxy.grok.com`）
-3. 本地：`cpa_auth_dir` → `xai-<email>.json`（CPA 热加载）
-4. 远程：`POST {cpa_remote_url}/v0/management/auth-files?name=...`（需管理密钥）
+1. 用 SSO 走 Authorization Code + PKCE，并在 authorize / consent 带 `referrer=grok-build`
+2. 校验 `access_token` JWT 含 `referrer: grok-build`；缺失则拒绝入库
+3. 对 `cli-chat-proxy.grok.com/v1/responses` 发最小 `grok-4.5` 请求，要求 HTTP 2xx 且响应包含模型正文，默认最多重试 3 次
+4. `permission-denied` / `NotPurchased` / 空 2xx 响应账号跳过；`429` 仅在 `cpa_require_live=false` 时允许入库
+5. 组装 `type=xai` 扁平 auth，并显式设置 `using_api=false`
+6. 本地：`cpa_auth_dir` → `xai-<email>.json`（CPA 热加载）
+7. 远程：`POST {cpa_remote_url}/v0/management/auth-files?name=...`（需管理密钥）
+8. `cpa_require_live=true` 时，测活或写入失败会保留账号文件并继续尝试下一账号
 
 ### 本地目录
 
 ```json
 {
   "cpa_auto_add": true,
+  "cpa_probe_before_add": true,
+  "cpa_probe_attempts": 3,
+  "cpa_require_live": true,
   "cpa_auth_dir": "你的CPA auth目录"
 }
 ```
 
 `cpa_auth_dir` 填 CPA 实际监听的 auth 目录路径即可。
+
+### CPA 代理一致性
+
+注册、OAuth、直连测活和 CPA 上游请求应使用同一可用出口。CPA 在 Docker 内运行时，宿主机代理不能写成容器自身的 `127.0.0.1`：
+
+```yaml
+# CLIProxyAPI/config.yaml
+proxy-url: "http://host.docker.internal:17998"
+```
+
+宿主机直接运行 CPA 时才使用 `http://127.0.0.1:17998`。代理不可达可能被上游表现为 `NotPurchased` 等误导性错误，因此必须用同一 token 先直连、再经 CPA 对照。
 
 ### 远程 Management API
 
@@ -233,29 +224,6 @@ SSO 不是 CPA 凭据。程序会：
 
 已有 SSO 时可脱离注册流程：
 
-#### GUI 补转
-
-注册任务停止时，点击主界面的 **补转缺失 SSO**。程序会在仓库目录扫描全部 `accounts_*.txt` 和 `sso_pending.txt`，按邮箱去重，再与远程 CPA 的已有邮箱比较，只转换远程缺失的账号。转换在后台线程运行，不会卡住界面；点击“停止”会在当前账号完成后停止补转。
-
-#### Python 自动扫描
-
-在仓库目录直接运行，无需指定 TXT：
-
-```bash
-python sso_to_auth_json.py
-```
-
-程序会自动读取当前目录的 `config.json`，扫描 `accounts_*.txt` 与 `sso_pending.txt`。也可指定其他目录和配置：
-
-```bash
-python sso_to_auth_json.py --scan-dir /path/to/register-output \
-  --config /path/to/register-output/config.json
-```
-
-只扫描上述账号文件，不会读取 `requirements.txt`、`mail_credentials.txt` 或其他无关 TXT。
-
-#### 显式指定文件
-
 ```bash
 # 写本地目录
 python sso_to_auth_json.py --sso sso_list.txt --cpa-auth-dir /path/to/auths
@@ -271,20 +239,7 @@ python sso_to_auth_json.py --sso-cookie 'eyJ...' \
   --proxy http://127.0.0.1:7890
 ```
 
-`sso_list.txt`：一行一个 SSO、`邮箱----sso`，或 `邮箱----密码----sso`。
-
-配置了远程 CPA 时，批量转换以远程 Management API 返回的邮箱为唯一判重来源：本地 TXT 有、远程 CPA 没有的账号才会转换。没有配置远程 CPA 时，才回退到本地有效 auth JSON 判重。TXT 内重复邮箱也会先去重。
-
-### 为什么必须用授权码流程
-
-这是本项目区别于普通 SSO→token 脚本的关键，踩过坑后固化下来：
-
-- **SSO 不能直接喂给 CPA。** CPA 走 OAuth，需要 `access_token` / `refresh_token`，SSO cookie 只是换 token 的入场券。
-- **必须带 `referrer=grok-build`。** xAI 后端要求 access_token 携带 `referrer=grok-build` claim，否则 grok build 通道（`cli-chat-proxy.grok.com`）拒绝，调用 chat 时报 `permission-denied / Access to the chat endpoint is denied`。早期用 device flow 换的 token **不带**这个 claim，会全部失效。
-- **解法：授权码流程（Authorization Code + PKCE）。** 在 `/oauth2/authorize` 和 consent 提交两处注入 `referrer=grok-build`，换出的 token 才带此 claim。程序换完会自动校验，日志显示 `access_token 已带 referrer=grok-build`。
-- **base_url 必须是 `cli-chat-proxy.grok.com/v1`。** 写入的 auth 记录 `base_url` 指向 grok build 免费通道；若为空，CPA 会回退到计费通道 `api.x.ai/v1`，同样触发 `permission-denied`。
-
-如果 CPA 里已有旧的失效号（`base_url=api.x.ai/v1` 或 `referrer=None`），用本节的独立转换脚本以相同邮箱重新生成一遍覆盖即可（文件名按 `xai-<email>.json` 命名，会原地覆盖）。
+`sso_list.txt`：一行一个 SSO，或 `邮箱----密码----sso`。指定 CPA 目标时默认先真实测活，失败不会写入任何输出；可用 `--cpa-probe-attempts N` 调整重试。仅排障时才使用 `--skip-cpa-probe`。
 
 ## 运行
 
@@ -303,7 +258,7 @@ python grok_register_ttk.py cli
 python grok_register_ttk.py
 ```
 
-可在界面里改：邮箱服务商、代理、Cloudflare（API Base / 鉴权 / 收信域名 / 全局密码）、CPA 开关、auth 目录、远程地址与管理密钥。点击「开始注册」时会写回 `config.json`。
+可在界面里改 CPA 开关、auth 目录、远程地址与管理密钥。
 
 ## 输出文件
 
@@ -314,6 +269,14 @@ python grok_register_ttk.py
 
 均含敏感信息，已在 `.gitignore` 中忽略。`config.json` 也不提交，请用 `config.example.json` 复制。
 
+## 存活率
+
+grok-build 推理准入与注册是分开的：注册成功（拿到 SSO）不代表能调 `/v1/responses`。实测同一域名下不同账号的存活率约 30-50%，xAI 在推理阶段随机返回 `403 permission-denied`。脚本的测活+`cpa_require_live` 机制会自动拦截死号不入 CPA。
+
+## CONSENT_NEXT_ACTION 维护
+
+`sso_to_auth_json.py:44` 的 `CONSENT_NEXT_ACTION` 是 xAI Next.js 前端的 Server Action ID。xAI 每次部署前端都会改变此值，导致 SSO→Token 时返回 `HTTP 404: Server action not found`。更新方法见[常见问题](#常见问题)。
+
 ## 稳定性
 
 - 每账号结束后重启浏览器
@@ -321,11 +284,12 @@ python grok_register_ttk.py
 - 邮箱提交后确认页面前进，避免空等验证码
 - 未收到验证码时换邮箱重试
 - 最终页卡住时重试当前账号
+- 域名被拒或被限时自动轮换 `yyds_domain` 列表
 
 ## 常见问题
 
 **CPA 没出现新账号**  
-检查 `cpa_auto_add`、`cpa_auth_dir` 或 `cpa_remote_url` + `cpa_management_key`；看 `[CPA]` 日志是否换 token / 上传成功；本机/服务器能否访问 `auth.x.ai`。
+检查 `cpa_auto_add`、`cpa_auth_dir` 或 `cpa_remote_url` + `cpa_management_key`；看 `[CPA]` 日志。若显示 `permission_denied`，说明账号未通过真实推理测活，程序会主动跳过，避免污染 CPA 凭据池。
 
 **远程上传失败**  
 确认 CPA 管理 API 已启用、密钥明文正确；远程访问需 `allow-remote: true`。可用：
@@ -335,66 +299,95 @@ curl -H "Authorization: Bearer <管理密钥>" \
   http://你的CPA地址:8317/v0/management/auth-files
 ```
 
-`cpa_remote_url` 填 CPA 实例根地址，不要附带 OpenAI 兼容接口的 `/v1`。程序会自动追加 `/v0/management/auth-files`。
-
-**创建 Cloudflare 邮箱时 curl 超时**
-
-如果当前网络需要代理访问 `workers.dev`，请在 GUI 的“代理”字段或 `config.json` 的 `proxy` 中显式填写代理地址。不要只依赖终端的 `HTTP_PROXY` / `HTTPS_PROXY`，从桌面启动 GUI 时可能不会继承这些环境变量。
-
-**开启 NSFW 时返回 403**
-
-设置出生日期可能被 `grok.com` 的 Cloudflare 防护拦截。该步骤失败不会影响账号保存和 CPA 入库；不需要敏感内容时可关闭“注册后开启 NSFW”。
-
 **CLI 为什么还开浏览器**  
 CLI 只是不启动 Tk；注册页、Turnstile、SSO 仍依赖真实浏览器。
 
-**NSFW 失败**  
+**NSFW 失败**
 常见为 Cloudflare 拦截。账号仍会保存并入库 CPA。
 
-**国内服务器调模型超时**  
-入库成功只说明凭证到了 CPA；调用上游 `cli-chat-proxy.grok.com` 还需服务器出网可达（或配置 CPA `proxy-url`）。
+**如何验证 CPA 入库后确实可用**
+```bash
+# 用 CPA 全局 API key 调 grok-4.5 推理
+curl -s http://127.0.0.1:8317/v1/chat/completions \
+  -H "Authorization: Bearer <CPA_API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"grok-4.5","messages":[{"role":"user","content":"ping"}],"max_tokens":5}'
+# 应返回 model=grok-4.5-build-free 且有正常输出
+```
+也可在 CPA 管理面板查看已入库文件：
+```bash
+curl -s http://127.0.0.1:8317/v0/management/auth-files \
+  -H "Authorization: Bearer <管理密钥>"
+```
 
-**CPA 返回 `503 auth_unavailable: no auth available`**  
-不是网络超时，而是 CPA 当前没有可用的 xAI auth。检查：auth 是否写入并被热加载、token 是否带 `referrer=grok-build`、账号是否 403 权限拒绝或 429 免费额度耗尽。free 号走 `cli-chat-proxy` 的 build 通道，额度与权限由上游控制，可能抖动。
+**CPA 返回 `NotPurchased` / 调模型超时**
+先用同一 token 和同一代理直连 `cli-chat-proxy.grok.com/v1/responses`。若直连 2xx、CPA 失败，检查 CPA `proxy-url`；Docker 中宿主机代理应使用 `host.docker.internal`，并在改动后重启 CPA 以清掉旧凭据与连接状态。
 
-**chat 报 `permission-denied` / Access to the chat endpoint is denied**  
-token 缺 `referrer=grok-build`，或 `base_url` 误指向 `api.x.ai`。用本仓库授权码流程重转覆盖对应 `xai-<email>.json`。
+**[CPA] consent HTTP 404: Server action not found**
+`sso_to_auth_json.py` 中的 `CONSENT_NEXT_ACTION` 是 xAI 前端的 Next.js Server Action ID，xAI 每次部署前端都会变。出现此错误时需更新该常量。获取当前值：
+```bash
+# 用有效 SSO 拉 consent 页面，从 JS 中提取
+cd grokRegister-cpa && source .venv/bin/activate
+python3 -c "
+from curl_cffi import requests
+import sso_to_auth_json as app, re
+
+sso = '你的有效SSO'
+session = requests.Session()
+session.proxies = {'http': 'http://127.0.0.1:17998', 'https': 'http://127.0.0.1:17998'}
+for cn in ('sso', 'sso-rw'):
+    session.cookies.set(cn, sso, domain='.x.ai', path='/')
+resp = session.get('https://accounts.x.ai/oauth2/consent?response_type=code&client_id=b1a00492-073a-47ea-816f-4c329264a828&redirect_uri=http%3A%2F%2F127.0.0.1%3A56121%2Fcallback&scope=openid%20profile%20email%20offline_access%20grok-cli%3Aaccess%20api%3Aaccess%20conversations%3Aread%20conversations%3Awrite&code_challenge=test&code_challenge_method=S256&state=test&nonce=test&referrer=grok-build',
+    headers={'User-Agent': 'Mozilla/5.0'}, impersonate='chrome', timeout=30)
+scripts = re.findall(r'src=\"([^\"]+\\.js)\"', resp.text)
+found = set()
+for s in scripts:
+    if not s.startswith('/'): continue
+    try:
+        js = requests.get(f'https://accounts.x.ai{s}', impersonate='chrome', timeout=15).text
+        for h in re.findall(r'\"([a-f0-9]{40,})\"', js):
+            found.add(h)
+    except: pass
+# 逐个测试 candidate 直到 consent 返回 success + code
+for c in found:
+    ...  # 测试 POST consent 时带 Next-Action: <candidate>
+"
+```
+然后更新 `sso_to_auth_json.py:44` 的 `CONSENT_NEXT_ACTION` 值。
+
+**邮箱域名被拒（disposable-email / Email provider not permitted）**
+务必在 `config.json` 中配置 `yyds_domain` 填入多个候选域名，逗号分隔。实测部分 YYDS 共享域名已被 xAI 标记为临时邮箱而拒绝注册（如 `007.hzeg.eu.org`），且同一域名在多次使用后可能被 YYDS 限流（`This shared domain is currently restricted`）。脚本在域名被拒或受限时会自动按顺序轮换。
+
+## CPA 死号清理
+
+注册量上去后 CPA auth 目录会积累 `permission-denied` 死号。用 `cpa_cleanup.py` 批量测活并清理：
+
+```bash
+python cpa_cleanup.py --dry-run                  # 预览死号
+python cpa_cleanup.py --yes                       # 确认清理（移入废纸篓）
+python cpa_cleanup.py --cpa-auth-dir ./auths      # 指定目录
+python cpa_cleanup.py --delete-statuses 401,403   # 仅清理 401/403
+```
+
+策略来自 [linux.do/t/topic/2575223](https://linux.do/t/topic/2575223)：
+- `store: false` 避免留会话历史
+- 对 `/v1/responses` 发最小请求
+- HTTP 401/402/403 标记为候选删除
 
 ## 目录结构
 
 ```text
 .
 ├── grok_register_ttk.py      # 主程序（GUI / CLI + CPA 入库）
-├── browser_session.py        # 浏览器启停 / cf_clearance
-├── register_flow.py          # 注册页填表 / 验证码 / SSO
-├── connectivity.py           # 启动前连通性检查
-├── email_providers/
-│   ├── common.py             # 验证码提取等共用工具
-│   ├── duckmail.py           # DuckMail / Mail.tm
-│   ├── cloudflare.py         # Cloudflare 临时邮箱
-│   ├── yyds.py               # YYDS
-│   ├── mailnest.py           # MailNest Outlook
-│   └── cloudmail.py          # CloudMail
-├── sso_to_auth_json.py       # SSO → CPA 转换（可独立运行）
+├── sso_to_auth_json.py       # SSO → grok-build OAuth → CPA（可独立运行）
+├── cpa_cleanup.py            # CPA 死号批量检测与清理
+├── yyds_mail.py              # 通用 YYDS 临时邮箱模块与 CLI
 ├── cf_mail_debug.py          # Cloudflare 邮箱调试
 ├── config.example.json
 ├── requirements.txt
-├── start-gui.cmd             # Windows 启动 GUI
-├── start-cli.cmd             # Windows 启动 CLI
-├── DEPLOYMENT.md             # 本机 / Windows 部署
 ├── tests/
 └── assets/banner.png
 ```
-
-## Star History
-
-<a href="https://www.star-history.com/?type=date&repos=Git-creat7%2FgrokRegister-cpa">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Git-creat7/grokRegister-cpa&type=date&theme=dark&legend=top-left&sealed_token=nLCws8QCmosQswlx1hTjASUcz8r72ZEKXOP1C8WmTFqosF65NL66q77qlMIbBZ6Kqic0cOqA5VisinVcERXNFlwMZqx0ET8872ALY3-k8rvCyvNqa-RxzMLV_oOrrAV54D0E6Pfv4WWTmaA6WYQBr2U5dizobLbasNLXpKTnZZJI7-uRL0zomGISzIGq" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Git-creat7/grokRegister-cpa&type=date&legend=top-left&sealed_token=nLCws8QCmosQswlx1hTjASUcz8r72ZEKXOP1C8WmTFqosF65NL66q77qlMIbBZ6Kqic0cOqA5VisinVcERXNFlwMZqx0ET8872ALY3-k8rvCyvNqa-RxzMLV_oOrrAV54D0E6Pfv4WWTmaA6WYQBr2U5dizobLbasNLXpKTnZZJI7-uRL0zomGISzIGq" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Git-creat7/grokRegister-cpa&type=date&legend=top-left&sealed_token=nLCws8QCmosQswlx1hTjASUcz8r72ZEKXOP1C8WmTFqosF65NL66q77qlMIbBZ6Kqic0cOqA5VisinVcERXNFlwMZqx0ET8872ALY3-k8rvCyvNqa-RxzMLV_oOrrAV54D0E6Pfv4WWTmaA6WYQBr2U5dizobLbasNLXpKTnZZJI7-uRL0zomGISzIGq" />
- </picture>
-</a>
 
 ## License
 
