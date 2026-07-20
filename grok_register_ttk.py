@@ -84,6 +84,8 @@ DEFAULT_CONFIG = {
     "cpa_probe_before_add": True,
     "cpa_probe_attempts": 3,
     "cpa_require_live": False,
+    "cpa_circuit_breaker_threshold": 0,
+    "cpa_circuit_breaker_cooldown_minutes": 60,
     "cpa_auth_dir": "",
     # 远程 CPA：通过 Management API POST /v0/management/auth-files 上传
     "cpa_remote_url": "",
@@ -93,6 +95,7 @@ DEFAULT_CONFIG = {
 config = DEFAULT_CONFIG.copy()
 _cf_domain_index = 0
 _yyds_domain_index = 0
+_yyds_rejected_domains = set()
 _freemail_session = None
 _freemail_logged_in = False
 
@@ -102,6 +105,10 @@ class RegistrationCancelled(Exception):
 
 
 class AccountRetryNeeded(Exception):
+    pass
+
+
+class CPACircuitOpen(Exception):
     pass
 
 
@@ -349,6 +356,39 @@ def _normalize_sso_token(raw_token):
     if token.startswith("sso="):
         token = token[4:]
     return token
+
+
+CPA_CIRCUIT_FILE = "/tmp/grok_register_cpa_circuit_open"
+CPA_CIRCUIT_BREAKER_STATES = {
+    "invalid_token",
+    "not_purchased",
+    "permission_denied",
+    "quota_exhausted",
+}
+
+
+def write_cpa_circuit_marker(reason):
+    """让定时启动器在冷却期内跳过，避免每轮继续消耗注册资源。"""
+    try:
+        with open(CPA_CIRCUIT_FILE, "w", encoding="utf-8") as f:
+            f.write(f"{int(time.time())}\n{str(reason)[:500]}\n")
+        protect_private_file(CPA_CIRCUIT_FILE)
+    except Exception:
+        pass
+
+
+def update_cpa_rejection_streak(cpa_result, current_streak):
+    """返回 (连续拒绝次数, 是否应停止本轮注册)。"""
+    state = str((cpa_result or {}).get("state") or "unknown")
+    if (cpa_result or {}).get("added") and state == "live":
+        return 0, False
+    if state not in CPA_CIRCUIT_BREAKER_STATES:
+        return 0, False
+    threshold = int(config.get("cpa_circuit_breaker_threshold", 0) or 0)
+    if threshold <= 0:
+        return 0, False
+    streak = max(0, int(current_streak or 0)) + 1
+    return streak, streak >= threshold
 
 
 def add_sso_to_cpa(raw_token, email="", log_callback=None):
@@ -683,6 +723,19 @@ def yyds_generate_username(length=10):
     return "".join(secrets.choice(chars) for _ in range(length))
 
 
+def mark_yyds_domain_rejected(domain_or_email):
+    """记录被 xAI 拒绝的域名，后续自动跳过。"""
+    global _yyds_rejected_domains
+    text = str(domain_or_email or "").strip().lower()
+    if not text:
+        return ""
+    domain = text.rsplit("@", 1)[-1] if "@" in text else text
+    domain = domain.strip().lower()
+    if domain:
+        _yyds_rejected_domains.add(domain)
+    return domain
+
+
 def yyds_pick_domain(api_key=None, jwt=None):
     global _yyds_domain_index
     domains = yyds_get_domains(api_key=api_key, jwt=jwt)
@@ -714,10 +767,14 @@ def yyds_pick_domain(api_key=None, jwt=None):
             if item.get("isPublic")
         ]
         candidates = private or public or list(available)
-    if not candidates:
-        raise Exception("YYDS 无已验证域名可用")
+    usable = [d for d in candidates if d not in _yyds_rejected_domains]
+    if not usable:
+        rejected = ", ".join(sorted(_yyds_rejected_domains)) or "none"
+        raise Exception(
+            f"YYDS 可用域名均已被 xAI 拒绝，已跳过: {rejected}"
+        )
 
-    domain = candidates[_yyds_domain_index % len(candidates)]
+    domain = usable[_yyds_domain_index % len(usable)]
     _yyds_domain_index += 1
     return domain
 
@@ -1791,6 +1848,78 @@ return !!(givenInput && familyInput && passwordInput);
         return False
 
 
+def detect_email_domain_rejection(email=""):
+    """检测 xAI 是否拒绝当前邮箱域名。返回拒绝文案；未检测到则返回空串。"""
+    if not page:
+        return ""
+    try:
+        result = page.run_js(
+            r"""
+function collectText() {
+    const chunks = [];
+    const selectors = [
+        '[role="alert"]',
+        '[data-testid*="error" i]',
+        '[class*="error" i]',
+        '[class*="Error"]',
+        '[class*="danger" i]',
+        '[class*="invalid" i]',
+        'p', 'span', 'div', 'li', 'label',
+    ];
+    for (const sel of selectors) {
+        for (const node of Array.from(document.querySelectorAll(sel)).slice(0, 80)) {
+            const style = window.getComputedStyle(node);
+            if (style.display === 'none' || style.visibility === 'hidden') continue;
+            const text = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+            if (text && text.length >= 8 && text.length <= 400) chunks.push(text);
+        }
+    }
+    const body = (document.body && (document.body.innerText || document.body.textContent) || '')
+        .replace(/\s+/g, ' ').trim();
+    if (body) chunks.push(body.slice(0, 1200));
+    return Array.from(new Set(chunks));
+}
+const texts = collectText();
+const patterns = [
+    /邮箱域名[^。\n]{0,80}被拒绝/,
+    /域名[^。\n]{0,40}已被拒绝/,
+    /已被拒绝[^。\n]{0,40}邮箱/,
+    /email domain[^.\n]{0,80}rejected/i,
+    /domain[^.\n]{0,40}(has been |is )?rejected/i,
+    /email provider not permitted/i,
+    /disposable[- ]?email/i,
+    /please use (a )?different email/i,
+    /use another email address/i,
+    /请使用其他邮箱/,
+    /support@x\.ai/,
+];
+for (const text of texts) {
+    for (const re of patterns) {
+        if (re.test(text)) {
+            const m = text.match(/.{0,40}(拒绝|rejected|not permitted|disposable|different email|其他邮箱).{0,80}/i);
+            return (m && m[0]) || text.slice(0, 180);
+        }
+    }
+}
+return '';
+            """
+        )
+        if isinstance(result, str) and result.strip():
+            return result.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def raise_if_email_domain_rejected(email=""):
+    message = detect_email_domain_rejection(email)
+    if not message:
+        return
+    domain = mark_yyds_domain_rejected(email)
+    detail = f"xAI 拒绝邮箱域名 {domain}: {message}" if domain else f"xAI 拒绝邮箱: {message}"
+    raise EmailProviderRejected(detail)
+
+
 def _email_page_advanced_once(email):
     """检测邮箱提交后页面是否真正前进（离开邮箱输入阶段）。
 
@@ -1806,6 +1935,8 @@ def _email_page_advanced_once(email):
       - True：页面已前进，提交生效
       - False：仍停留在邮箱输入页
     """
+    # 域名被拒时仍停在邮箱页，优先抛出明确错误，避免无限重点注册
+    raise_if_email_domain_rejected(email)
     try:
         return bool(
             page.run_js(
@@ -1849,6 +1980,8 @@ return false;
                 """
             )
         )
+    except EmailProviderRejected:
+        raise
     except Exception:
         return False
 
@@ -1862,9 +1995,11 @@ def _wait_email_page_advanced(email, wait=4.0, cancel_callback=None):
     deadline = time.time() + wait
     while time.time() < deadline:
         raise_if_cancelled(cancel_callback)
+        raise_if_email_domain_rejected(email)
         if _email_page_advanced_once(email):
             return True
         sleep_with_cancel(0.4, cancel_callback)
+    raise_if_email_domain_rejected(email)
     return False
 
 
@@ -1890,6 +2025,9 @@ def fill_email_and_submit(timeout=45, log_callback=None, cancel_callback=None):
     last_diag_time = 0
     last_reclick_time = 0
     last_snapshot = None
+    no_advance_count = 0
+    max_no_advance = 4
+    domain = email.rsplit("@", 1)[-1].lower() if "@" in email else ""
     while time.time() < deadline:
         raise_if_cancelled(cancel_callback)
         filled = page.run_js(
@@ -2126,12 +2264,13 @@ return 'enter';
         if clicked:
             # 点击按钮 != 表单真正提交成功：CF 挑战未过或页面卡住时点击无效果，
             # 邮件不会发出。必须确认页面已离开邮箱输入阶段（邮箱框消失或出现验证码框），
-            # 否则继续循环重试点击，最终超时抛异常触发换邮箱重试。
+            # 否则继续循环重试点击；域名拒绝必须尽快抛出，避免无限重点。
             if _wait_email_page_advanced(email, cancel_callback=cancel_callback):
                 if log_callback:
                     detail = f" ({clicked})" if isinstance(clicked, str) else ""
                     log_callback(f"[*] 已填写邮箱并提交: {email}{detail}")
                 return email, dev_token
+            raise_if_email_domain_rejected(email)
             if network_listener_started:
                 try:
                     packets = page.listen.wait(
@@ -2147,22 +2286,38 @@ return 'enter';
                         summary = _registration_packet_summary(packet)
                         if log_callback and summary:
                             log_callback(f"[Debug] 邮箱提交响应: {summary}")
+                        err_l = error.lower()
                         if (
-                            "email provider not permitted" in error.lower()
-                            or "disposable-email" in error.lower()
+                            "email provider not permitted" in err_l
+                            or "disposable-email" in err_l
+                            or "disposable email" in err_l
+                            or ("domain" in err_l and "reject" in err_l)
+                            or "请使用其他邮箱" in error
+                            or "已被拒绝" in error
                         ):
-                            domain = email.rsplit("@", 1)[-1].lower()
+                            mark_yyds_domain_rejected(domain or email)
                             raise EmailProviderRejected(
-                                f"xAI 拒绝邮箱域名 {domain}: Email provider not permitted"
+                                f"xAI 拒绝邮箱域名 {domain or email}: {error or 'provider rejected'}"
                             )
                 except EmailProviderRejected:
                     raise
                 except Exception:
                     pass
+            no_advance_count += 1
             if log_callback and time.time() - last_diag_time >= 5:
                 last_diag_time = time.time()
-                log_callback(f"[Debug] 已点击注册但页面未前进，重试提交: {email}")
+                log_callback(
+                    f"[Debug] 已点击注册但页面未前进，重试提交 ({no_advance_count}/{max_no_advance}): {email}"
+                )
+            # 多次提交后仍停在邮箱页：优先当域名拒绝处理，避免 45s 内狂点注册
+            if no_advance_count >= max_no_advance:
+                raise_if_email_domain_rejected(email)
+                # 未拿到明确拒收文案时仍快速失败并换邮箱/域名，不永久拉黑（可能是 CF/页面卡住）
+                raise EmailProviderRejected(
+                    f"邮箱提交后页面未前进 ({domain or email})，已重试 {no_advance_count} 次，切换域名"
+                )
         sleep_with_cancel(0.5, cancel_callback)
+    raise_if_email_domain_rejected(email)
     if last_snapshot:
         inputs = " | ".join(last_snapshot.get("inputs", [])[:6])
         buttons = " | ".join(last_snapshot.get("buttons", [])[:8])
@@ -2173,9 +2328,11 @@ return 'enter';
         )
     else:
         detail = "未找到邮箱输入框或注册按钮"
-    if get_email_provider() == "yyds" and len(get_yyds_domains()) > 1:
-        domain = email.rsplit("@", 1)[-1].lower()
-        raise EmailProviderRejected(f"xAI 未接受邮箱域名 {domain}: {detail}")
+    # 邮箱阶段卡住时统一触发域名轮换，不再依赖 yyds_domain 配置条数
+    if get_email_provider() == "yyds":
+        raise EmailProviderRejected(
+            f"邮箱阶段未前进 ({domain or email}): {detail}"
+        )
     raise Exception(detail)
 
 
@@ -3204,6 +3361,7 @@ class GrokRegisterGUI:
             self.log("[*] 浏览器已启动")
             i = 0
             retry_count_for_slot = 0
+            cpa_rejection_streak = 0
             max_slot_retry = get_slot_retry_limit()
             while i < count:
                 if self.should_stop():
@@ -3299,9 +3457,18 @@ class GrokRegisterGUI:
                         not cpa_result.get("added")
                         or cpa_result.get("state") != "live"
                     ):
+                        cpa_rejection_streak, circuit_open = update_cpa_rejection_streak(
+                            cpa_result, cpa_rejection_streak
+                        )
+                        if circuit_open:
+                            raise CPACircuitOpen(
+                                f"CPA 连续 {cpa_rejection_streak} 个账号实测不可用，停止本轮注册；"
+                                f"最后状态: {cpa_result.get('state', 'unknown')}"
+                            )
                         raise AccountRetryNeeded(
                             f"账号已保存，但 CPA 实测不可用: {cpa_result.get('state', 'unknown')}"
                         )
+                    cpa_rejection_streak = 0
                     self.results.append({"email": email, "sso": sso, "profile": profile})
                     self.success_count += 1
                     retry_count_for_slot = 0
@@ -3318,6 +3485,11 @@ class GrokRegisterGUI:
                         )
                 except RegistrationCancelled:
                     self.log("[!] 注册被用户停止")
+                    break
+                except CPACircuitOpen as exc:
+                    self.stop_requested = True
+                    write_cpa_circuit_marker(exc)
+                    self.log(f"[!] {exc}")
                     break
                 except AccountRetryNeeded as exc:
                     retry_count_for_slot += 1
@@ -3404,6 +3576,7 @@ def run_registration_cli(count):
     success_count = 0
     fail_count = 0
     retry_count_for_slot = 0
+    cpa_rejection_streak = 0
     max_slot_retry = get_slot_retry_limit()
     accounts_output_file = os.path.join(
         os.path.dirname(__file__),
@@ -3509,9 +3682,18 @@ def run_registration_cli(count):
                     not cpa_result.get("added")
                     or cpa_result.get("state") != "live"
                 ):
+                    cpa_rejection_streak, circuit_open = update_cpa_rejection_streak(
+                        cpa_result, cpa_rejection_streak
+                    )
+                    if circuit_open:
+                        raise CPACircuitOpen(
+                            f"CPA 连续 {cpa_rejection_streak} 个账号实测不可用，停止本轮注册；"
+                            f"最后状态: {cpa_result.get('state', 'unknown')}"
+                        )
                     raise AccountRetryNeeded(
                         f"账号已保存，但 CPA 实测不可用: {cpa_result.get('state', 'unknown')}"
                     )
+                cpa_rejection_streak = 0
                 success_count += 1
                 retry_count_for_slot = 0
                 i += 1
@@ -3524,6 +3706,11 @@ def run_registration_cli(count):
                     )
             except RegistrationCancelled:
                 cli_log("[!] 注册被停止")
+                break
+            except CPACircuitOpen as exc:
+                controller.stop()
+                write_cpa_circuit_marker(exc)
+                cli_log(f"[!] {exc}")
                 break
             except AccountRetryNeeded as exc:
                 retry_count_for_slot += 1
@@ -3587,9 +3774,9 @@ def run_registration_cli(count):
             pass
 
 
-def main_cli():
+def main_cli(count_override=None):
     load_config()
-    count = int(config.get("register_count", 1) or 1)
+    count = count_override if count_override is not None else int(config.get("register_count", 1) or 1)
     cli_log("[*] CLI 已加载配置")
     cli_log(f"[*] 当前邮箱服务商: {config.get('email_provider', 'duckmail')} | 注册数量: {count}")
     cli_log("[*] 输入 start 后开始；按 Ctrl+C 可强制停止")
@@ -3610,7 +3797,13 @@ def main_cli():
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1].strip().lower() in ("start", "cli", "--cli"):
-        main_cli()
+        count_override = None
+        if len(sys.argv) > 2:
+            try:
+                count_override = int(sys.argv[2])
+            except ValueError:
+                cli_log(f"[!] 无效的注册数量: {sys.argv[2]}，将使用 config.json 中的配置")
+        main_cli(count_override)
         return
     if not _HAS_TK:
         print("[!] GUI 模式需要 tkinter，请安装: brew install python-tk@3.14")

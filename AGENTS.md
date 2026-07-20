@@ -7,7 +7,7 @@
 ```bash
 ./run.sh      # 交互式，输入 start 开始，Ctrl+C 停止
 ./run.sh 10   # 非交互跑 10 个
-./run.sh 10 --bg  # 后台跑，日志 /tmp/grok-register.log
+./run.sh 10 --bg  # 后台跑注册；同时独立清理 CPA 死号
 ```
 
 ## 架构
@@ -32,9 +32,10 @@
 |------|------|
 | 开始注册 | `./run.sh N` |
 | 后台跑 | `./run.sh N --bg` |
-| 查看进度 | `tail -f /tmp/grok-register.log` |
+| 查看注册进度 | `tail -f /tmp/grok-register.log` |
+| 查看清理进度 | `tail -f /tmp/grok-register-cpa-cleanup.log` |
 | 停止 | `pkill -f grok_register` |
-| 清理死号 | `source .venv/bin/activate && python cpa_cleanup.py --yes` |
+| 手工清理死号 | `source .venv/bin/activate && python cpa_cleanup.py --yes` |
 | 查看 CPA 库存 | `curl -s http://127.0.0.1:8317/v0/management/auth-files -H 'Authorization: Bearer <key>'` |
 | 同步上游 | `git fetch upstream && git rebase upstream/main && git push origin main` |
 

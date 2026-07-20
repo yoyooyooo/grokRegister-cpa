@@ -17,6 +17,8 @@
   "cpa_probe_before_add": true,
   "cpa_probe_attempts": 3,
   "cpa_require_live": false,
+  "cpa_circuit_breaker_threshold": 0,
+  "cpa_circuit_breaker_cooldown_minutes": 60,
   "cpa_auth_dir": "",
   "cpa_remote_url": "",
   "cpa_management_key": "",

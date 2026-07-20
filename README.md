@@ -29,6 +29,7 @@
 ## 功能
 
 - 注册成功后自动入库 CPA（本地目录 / 远程 Management API，可同时开）
+- `run.sh` 同时启动独立 CPA 死号清理进程；仅清理 401/402/403，始终保留 429
 - GUI + CLI 两种运行方式（CLI 仍会打开浏览器完成注册页）
 - Chromium/Chrome 自动处理 Turnstile
 - DuckMail / YYDS / Cloudflare / FreeMail 临时邮箱
@@ -62,6 +63,8 @@ cp config.example.json config.json
 | `cpa_probe_before_add` | 入库前发最小 `grok-4.5` 请求测活；默认 `true` |
 | `cpa_probe_attempts` | 测活重试次数；默认 `3`，避免上游偶发策略误判 |
 | `cpa_require_live` | `true` 时只有实测推理 2xx、响应含模型正文且成功写入 CPA 才计入目标数量 |
+| `cpa_circuit_breaker_threshold` | 可选批量熔断阈值；默认 `0`（关闭），保持串行注册持续运行；大于 `0` 时连续达到阈值才停止本轮 |
+| `cpa_circuit_breaker_cooldown_minutes` | 启用熔断后，定时启动器跳过新任务的分钟数；默认 `60` |
 | `cpa_auth_dir` | 本地 CPA auth 目录；写入 `xai-<email>.json`，可留空 |
 | `cpa_remote_url` | 远程 CPA 地址，如 `http://你的CPA地址:8317` |
 | `cpa_management_key` | 远程 CPA 管理密钥（`remote-management.secret-key` 明文） |
@@ -179,6 +182,7 @@ SSO 不是 CPA 凭据。程序会：
 6. 本地：`cpa_auth_dir` → `xai-<email>.json`（CPA 热加载）
 7. 远程：`POST {cpa_remote_url}/v0/management/auth-files?name=...`（需管理密钥）
 8. `cpa_require_live=true` 时，测活或写入失败会保留账号文件并继续尝试下一账号
+9. 默认不启用跨账号熔断，测活失败后继续串行尝试下一账号；仅当 `cpa_circuit_breaker_threshold > 0` 时才会停止本轮并进入冷却
 
 ### 本地目录
 
@@ -188,6 +192,8 @@ SSO 不是 CPA 凭据。程序会：
   "cpa_probe_before_add": true,
   "cpa_probe_attempts": 3,
   "cpa_require_live": true,
+  "cpa_circuit_breaker_threshold": 0,
+  "cpa_circuit_breaker_cooldown_minutes": 60,
   "cpa_auth_dir": "你的CPA auth目录"
 }
 ```
@@ -360,19 +366,21 @@ for c in found:
 
 ## CPA 死号清理
 
-注册量上去后 CPA auth 目录会积累 `permission-denied` 死号。用 `cpa_cleanup.py` 批量测活并清理：
+注册量上去后 CPA auth 目录会积累 `permission-denied` 死号。每次运行 `run.sh` 都会用独立子进程执行一次治理（独立锁与日志 `/tmp/grok-register-cpa-cleanup.log`），也可手工运行 `cpa_cleanup.py`：
 
 ```bash
-python cpa_cleanup.py --dry-run                  # 预览死号
-python cpa_cleanup.py --yes                       # 确认清理（移入废纸篓）
-python cpa_cleanup.py --cpa-auth-dir ./auths      # 指定目录
-python cpa_cleanup.py --delete-statuses 401,403   # 仅清理 401/403
+python cpa_cleanup.py                            # 读 config.json 的 cpa_auth_dir，仅预览
+python cpa_cleanup.py --disable                  # 可逆禁用确定失效的凭据（推荐）
+python cpa_cleanup.py --yes                      # 移入系统废纸篓
+python cpa_cleanup.py --cpa-auth-dir ./auths     # 显式指定目录（覆盖 config）
+python cpa_cleanup.py --delete-statuses 401,403  # 仅处理 401/403
 ```
 
 策略来自 [linux.do/t/topic/2575223](https://linux.do/t/topic/2575223)：
 - `store: false` 避免留会话历史
 - 对 `/v1/responses` 发最小请求
-- HTTP 401/402/403 标记为候选删除
+- HTTP 2xx 仍必须包含模型正文，空响应或 SSE error 不算存活
+- HTTP 401/402/403 标记为确定失效；429 容量或滚动额度状态保留
 
 ## 目录结构
 

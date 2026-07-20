@@ -28,6 +28,8 @@ sso_list.txt
 token.json
 
 *.log
+*.pid
+log/
 .DS_Store
 .idea/
 .vscode/
