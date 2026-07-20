@@ -28,6 +28,8 @@ from pathlib import Path
 
 from curl_cffi import requests
 
+import metrics_store
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = SCRIPT_DIR / "config.json"
 
@@ -266,39 +268,81 @@ def main():
 
     print(f"\n统计: live={live_count} dead={dead_count} unknown={unknown_count}")
 
-    if dead_count == 0:
-        print("无待清理死号")
-        return 0
-
-    if not args.disable and not args.yes:
-        print("\n[dry-run] 以上 💀 为确定失效凭据。加 --disable 可逆禁用；加 --yes 移入系统废纸篓。")
-        return 0
-
-    changed = 0
+    dead_with_age = 0
+    dead_age_hours_sum = 0.0
     for r in results:
         if not is_cleanup_candidate(r, delete_statuses):
             continue
-        try:
-            if args.disable:
-                disable_auth(r["file"], f"probe HTTP {r['status']}: {r.get('summary', '')}")
-                print(f"  ⏸ {r['file'].name}")
-            else:
-                import subprocess
+        auth = read_auth(r["file"]) or {}
+        age = metrics_store.age_hours_since(str(auth.get("added_at") or ""))
+        if age is not None:
+            dead_with_age += 1
+            dead_age_hours_sum += age
 
-                subprocess.run(
-                    ["/usr/bin/trash", str(r["file"])],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                print(f"  🗑 {r['file'].name}")
-            changed += 1
-        except Exception as e:
-            print(f"  ❌ 处理失败 {r['file'].name}: {e}")
+    removed = 0
+    disabled = 0
+    trashed_paths: set[Path] = set()
+    if dead_count == 0:
+        print("无待清理死号")
+    elif not args.disable and not args.yes:
+        print("\n[dry-run] 以上 💀 为确定失效凭据。加 --disable 可逆禁用；加 --yes 移入系统废纸篓。")
+    else:
+        for r in results:
+            if not is_cleanup_candidate(r, delete_statuses):
+                continue
+            try:
+                if args.disable:
+                    disable_auth(r["file"], f"probe HTTP {r['status']}: {r.get('summary', '')}")
+                    print(f"  ⏸ {r['file'].name}")
+                    disabled += 1
+                else:
+                    import subprocess
 
-    action = "禁用" if args.disable else "移入废纸篓"
-    print(f"\n已{action} {changed} 个死号文件")
+                    subprocess.run(
+                        ["/usr/bin/trash", str(r["file"])],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    print(f"  🗑 {r['file'].name}")
+                    removed += 1
+                    trashed_paths.add(r["file"])
+            except Exception as e:
+                print(f"  ❌ 处理失败 {r['file'].name}: {e}")
+
+        action = "禁用" if args.disable else "移入废纸篓"
+        print(f"\n已{action} {removed + disabled} 个死号文件")
+
+    stock_live = live_count
+    stock_disabled = 0
+    stock_total = 0
+    for r in results:
+        if r["file"] in trashed_paths:
+            continue
+        stock_total += 1
+        auth = read_auth(r["file"]) or {}
+        if auth.get("disabled"):
+            stock_disabled += 1
+
+    try:
+        metrics_store.emit_cleanup_end(
+            run_id=metrics_store.new_run_id(),
+            probed=len(results),
+            live=live_count,
+            dead=dead_count,
+            unknown=unknown_count,
+            removed=removed,
+            disabled=disabled,
+            stock_live=stock_live,
+            stock_disabled=stock_disabled,
+            stock_total=stock_total,
+            dead_with_age=dead_with_age,
+            dead_age_hours_sum=dead_age_hours_sum,
+        )
+    except Exception as metrics_exc:
+        print(f"[metrics] 写入失败: {metrics_exc}", file=sys.stderr)
+
     return 0
 
 

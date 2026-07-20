@@ -38,6 +38,7 @@ from curl_cffi import requests
 
 # SSO → CLIProxyAPI(CPA) 扁平格式转换（auth-code + PKCE + 写入器）
 import sso_to_auth_json as _s2cpa
+import metrics_store
 from yyds_mail import (
     DEFAULT_API_BASE as YYDS_API_BASE,
     YydsClient,
@@ -90,6 +91,9 @@ DEFAULT_CONFIG = {
     # 远程 CPA：通过 Management API POST /v0/management/auth-files 上传
     "cpa_remote_url": "",
     "cpa_management_key": "",
+    # 本地 metrics：默认关闭；仅 metrics_enabled=true 时写入 data/metrics/
+    "metrics_enabled": False,
+    "metrics_dir": "",
 }
 
 config = DEFAULT_CONFIG.copy()
@@ -389,6 +393,59 @@ def update_cpa_rejection_streak(cpa_result, current_streak):
         return 0, False
     streak = max(0, int(current_streak or 0)) + 1
     return streak, streak >= threshold
+
+
+def empty_cpa_metrics():
+    return {"cpa_live_in": 0, "cpa_denied": 0, "cpa_other": 0}
+
+
+def note_cpa_metrics(stats, cpa_result):
+    bucket = metrics_store.classify_cpa_result(cpa_result)
+    if bucket == "live_in":
+        stats["cpa_live_in"] += 1
+    elif bucket == "denied":
+        stats["cpa_denied"] += 1
+    else:
+        stats["cpa_other"] += 1
+
+
+def emit_register_metrics(
+    *,
+    mode,
+    run_id,
+    target,
+    success_count,
+    fail_count,
+    cpa_stats,
+    started_at,
+    log_callback=None,
+):
+    if not bool(config.get("metrics_enabled")):
+        return
+    try:
+        path = metrics_store.emit_register_batch_end(
+            run_id=run_id,
+            mode=mode,
+            target=target,
+            sso_ok=success_count,
+            sso_fail=fail_count,
+            cpa_live_in=cpa_stats.get("cpa_live_in", 0),
+            cpa_denied=cpa_stats.get("cpa_denied", 0),
+            cpa_other=cpa_stats.get("cpa_other", 0),
+            duration_s=max(0.0, time.time() - started_at),
+        )
+        if path is None:
+            return
+        if log_callback:
+            log_callback(
+                "[metrics] "
+                f"sso_ok={success_count} live_in={cpa_stats.get('cpa_live_in', 0)} "
+                f"denied={cpa_stats.get('cpa_denied', 0)} other={cpa_stats.get('cpa_other', 0)} "
+                f"→ {path}"
+            )
+    except Exception as exc:
+        if log_callback:
+            log_callback(f"[metrics] 写入失败: {exc}")
 
 
 def add_sso_to_cpa(raw_token, email="", log_callback=None):
@@ -3356,6 +3413,9 @@ class GrokRegisterGUI:
         self.log("[!] 用户停止注册")
 
     def run_registration(self, count):
+        run_id = metrics_store.new_run_id()
+        started_at = time.time()
+        cpa_stats = empty_cpa_metrics()
         try:
             start_browser(log_callback=self.log)
             self.log("[*] 浏览器已启动")
@@ -3453,6 +3513,7 @@ class GrokRegisterGUI:
                     except Exception as file_exc:
                         self.log(f"[Debug] 保存账号文件失败: {file_exc}")
                     cpa_result = add_sso_to_cpa(sso, email=email, log_callback=self.log)
+                    note_cpa_metrics(cpa_stats, cpa_result)
                     if config.get("cpa_require_live", False) and (
                         not cpa_result.get("added")
                         or cpa_result.get("state") != "live"
@@ -3531,6 +3592,16 @@ class GrokRegisterGUI:
         except Exception as exc:
             self.log(f"[!] 任务异常: {exc}")
         finally:
+            emit_register_metrics(
+                mode="gui",
+                run_id=run_id,
+                target=count,
+                success_count=self.success_count,
+                fail_count=self.fail_count,
+                cpa_stats=cpa_stats,
+                started_at=started_at,
+                log_callback=self.log,
+            )
             try:
                 stop_browser()
             except BaseException:
@@ -3557,6 +3628,9 @@ def cli_log(message):
 
 def run_registration_cli(count):
     controller = CliStopController()
+    run_id = metrics_store.new_run_id()
+    started_at = time.time()
+    cpa_stats = empty_cpa_metrics()
 
     # 一次 Ctrl+C 可靠置停：SIGINT 处理器直接设停止标志，不依赖异常在
     # curl_cffi C 回调里向上传播（那里 KeyboardInterrupt 会被吞掉，导致
@@ -3678,6 +3752,7 @@ def run_registration_cli(count):
                 except Exception as file_exc:
                     cli_log(f"[Debug] 保存账号文件失败: {file_exc}")
                 cpa_result = add_sso_to_cpa(sso, email=email, log_callback=cli_log)
+                note_cpa_metrics(cpa_stats, cpa_result)
                 if config.get("cpa_require_live", False) and (
                     not cpa_result.get("added")
                     or cpa_result.get("state") != "live"
@@ -3768,6 +3843,16 @@ def run_registration_cli(count):
             cli_log(f"[*] 任务结束。成功 {success_count} | 失败 {fail_count}")
         except BaseException:
             pass
+        emit_register_metrics(
+            mode="cli",
+            run_id=run_id,
+            target=count,
+            success_count=success_count,
+            fail_count=fail_count,
+            cpa_stats=cpa_stats,
+            started_at=started_at,
+            log_callback=cli_log,
+        )
         try:
             signal.signal(signal.SIGINT, _prev_sigint)
         except Exception:

@@ -555,6 +555,7 @@ def token_to_cpa_record(token: dict, email: str = "") -> dict:
         except Exception:
             expired = ""
 
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "type": "xai",
         "auth_kind": "oauth",
@@ -566,7 +567,8 @@ def token_to_cpa_record(token: dict, email: str = "") -> dict:
         "token_type": token.get("token_type", "Bearer"),
         "expires_in": token.get("expires_in", None),
         "expired": expired,
-        "last_refresh": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "added_at": now_iso,
+        "last_refresh": now_iso,
         "redirect_uri": REDIRECT_URI,
         "token_endpoint": CPA_TOKEN_ENDPOINT,
         "base_url": CPA_GROK_BASE_URL,

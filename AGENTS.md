@@ -37,15 +37,18 @@
 | 停止 | `pkill -f grok_register` |
 | 手工清理死号 | `source .venv/bin/activate && python cpa_cleanup.py --yes` |
 | 查看 CPA 库存 | `curl -s http://127.0.0.1:8317/v0/management/auth-files -H 'Authorization: Bearer <key>'` |
+| 摄入/死号趋势 | `config.json` 设 `metrics_enabled: true` 后：`python metrics_report.py --hours 24` |
 | 同步上游 | `git fetch upstream && git rebase upstream/main && git push origin main` |
 
 ## 关键配置
 
-`config.json` 不被 Git 跟踪，每台机器独立维护。关注三项：
+`config.json` 不被 Git 跟踪，每台机器独立维护。关注：
 
 - `cpa_auto_add` — 总开关
 - `cpa_auth_dir` — 本地 auth 目录（CPA 热加载）
 - `cpa_remote_url` — 远程 CPA 管理 API（如 `http://127.0.0.1:8317`）
+- `metrics_enabled` — 默认 `false`；`true` 时才写本地指标
+- `metrics_dir` — 可选；指标目录，默认 `data/metrics/`（gitignore，无 PII）
 
 ## 注意事项
 

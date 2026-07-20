@@ -279,6 +279,26 @@ python grok_register_ttk.py
 
 grok-build 推理准入与注册是分开的：注册成功（拿到 SSO）不代表能调 `/v1/responses`。实测同一域名下不同账号的存活率约 30-50%，xAI 在推理阶段随机返回 `403 permission-denied`。脚本的测活+`cpa_require_live` 机制会自动拦截死号不入 CPA。
 
+## 摄入 / 死号趋势（可选）
+
+默认关闭。在本机 `config.json`（gitignore，不进仓库）开启：
+
+```json
+{
+  "metrics_enabled": true,
+  "metrics_dir": ""
+}
+```
+
+开启后，注册批结束与 `cpa_cleanup` 结束会向 `data/metrics/events.jsonl`（无邮箱/token）追加事件：
+
+```bash
+python metrics_report.py --hours 24
+python metrics_report.py --hours 168 --json
+```
+
+输出含 `cpa_live_in`、`dead_out`、`net`、每小时速率、`gate_yield` 和 `stock_live` 变化。`metrics_dir` 可改目录。新写入的 CPA auth 带 `added_at`，cleanup 可估算死号存活时长。
+
 ## CONSENT_NEXT_ACTION 维护
 
 `sso_to_auth_json.py:44` 的 `CONSENT_NEXT_ACTION` 是 xAI Next.js 前端的 Server Action ID。xAI 每次部署前端都会改变此值，导致 SSO→Token 时返回 `HTTP 404: Server action not found`。更新方法见[常见问题](#常见问题)。
@@ -389,6 +409,8 @@ python cpa_cleanup.py --delete-statuses 401,403  # 仅处理 401/403
 ├── grok_register_ttk.py      # 主程序（GUI / CLI + CPA 入库）
 ├── sso_to_auth_json.py       # SSO → grok-build OAuth → CPA（可独立运行）
 ├── cpa_cleanup.py            # CPA 死号批量检测与清理
+├── metrics_store.py          # 无 PII 的 metrics JSONL 写入
+├── metrics_report.py         # 摄入/死亡/净增报表
 ├── yyds_mail.py              # 通用 YYDS 临时邮箱模块与 CLI
 ├── cf_mail_debug.py          # Cloudflare 邮箱调试
 ├── config.example.json

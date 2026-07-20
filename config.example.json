@@ -22,6 +22,8 @@
   "cpa_auth_dir": "",
   "cpa_remote_url": "",
   "cpa_management_key": "",
+  "metrics_enabled": false,
+  "metrics_dir": "",
   "defaultDomains": "example.com",
   "email_provider": "cloudflare",
   "freemail_api_base": "",

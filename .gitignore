@@ -30,6 +30,7 @@ token.json
 *.log
 *.pid
 log/
+data/metrics/
 .DS_Store
 .idea/
 .vscode/
